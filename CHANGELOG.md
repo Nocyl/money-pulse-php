@@ -2,6 +2,14 @@
 
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versions : [SemVer](https://semver.org/lang/fr/).
 
+## 2.2.1 — 2026-12-10
+
+Corrections après relecture de la 2.2.0 (non publiée seule : publiez directement la 2.2.1). Aucune méthode retirée.
+
+### Corrigé
+- `timeout` ou `connect_timeout` inférieur à 1 seconde refusé (`invalid_option`) : curl pouvait ignorer les options suivantes et envoyer un POST sans corps. Le transport curl s'arrête aussi si une option est refusée.
+- README : `exit` après la redirection vers la session ; bloc de code des virements fermé ; plugin WooCommerce qui charge le SDK pour le gestionnaire de webhook ; relance manuelle après `network_error` = même `idempotency_key` ou vérification préalable.
+
 ## 2.2.0 — 2026-12-10
 
 Aucune méthode retirée, PHP 7.4 minimum conservé. La 2.1.0 n'a jamais été publiée : son contenu (`$client->billing`) est inclus ici.

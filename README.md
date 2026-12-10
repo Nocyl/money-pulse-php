@@ -29,6 +29,7 @@ $session = $client->checkoutSessions->create([
     'returnUrl' => 'https://votre-site.com/merci', // domaine déclaré dans votre application
 ]);
 header('Location: ' . $session['url']);
+exit; // header() n'arrête pas le script
 
 // Ou paiement direct
 $payment = $client->payments->create([
@@ -63,6 +64,7 @@ $payout = $client->payouts->create([
 ]);
 
 $status = $client->payouts->retrieve($payout['payoutId']); // GET /payouts/{id}/status
+```
 
 ## Remboursements
 
@@ -71,14 +73,16 @@ $client->refunds->create(['paymentId' => 'tx_…', 'amount' => 5000, 'reason' =>
 ```
 
 Les remboursements ne sont **jamais** relancés automatiquement : après une erreur réseau, vérifiez avec `$client->refunds->all()` avant de réessayer.
-```
 
 ## Idempotence
 
 Chaque appel à `payments->create()` ou `payouts->create()` génère automatiquement
-une clé d'idempotence. En cas d'erreur réseau, renvoyer exactement la même requête
-ne créera pas d'opération en double côté serveur. Pour contrôler vous-même cette
-clé (par exemple pour regrouper plusieurs tentatives d'une même opération logique),
+une clé d'idempotence, réutilisée par les nouvelles tentatives **automatiques** du SDK
+pendant cet appel. Un **nouvel** appel de votre part génère une **nouvelle** clé : si
+la première opération a été acceptée mais que la réponse s'est perdue, vous en créeriez
+une seconde. Avant de relancer vous-même après `network_error`, soit vous réutilisez la
+même clé (enregistrée avec votre commande), soit vous vérifiez d'abord l'état de la
+première opération (`payments->all()`, `payouts->all()`). Pour fournir cette clé,
 passez `idempotency_key` (ou `idempotencyKey`) ; elle est envoyée dans l'en-tête `Idempotency-Key`, jamais dans le corps :
 
 ```php
@@ -247,6 +251,9 @@ Plugin Name: Money-Pulse for WooCommerce
 */
 defined('ABSPATH') || exit;
 
+// Chargé ici (portée du plugin) : le gestionnaire de webhook en a besoin aussi.
+require_once __DIR__ . '/vendor/autoload.php';
+
 add_action('plugins_loaded', function () {
     if (!class_exists('WC_Payment_Gateway')) return;
 
@@ -271,7 +278,6 @@ add_action('plugins_loaded', function () {
 
         public function process_payment($order_id) {
             $order = wc_get_order($order_id);
-            require_once __DIR__ . '/vendor/autoload.php';
             $client = new \MoneyPulse\MoneyPulseClient($this->get_option('api_key'));
             $payment = $client->payments->create([
                 'amount'       => $order->get_total(),
@@ -345,7 +351,7 @@ try {
 | `validation_error` | Champ manquant ou invalide | Vérifier le détail dans `error.fields` |
 | `EMAIL_NOT_VERIFIED` | E-mail du compte propriétaire de la clé non vérifié | Vérifier l'e-mail depuis le tableau de bord |
 | `secret_key_required` | Clé publique donnée au client serveur | Utiliser la clé secrète |
-| `network_error` | Pas de réponse (réseau, délai) | Réessayer ; paiements et virements sont protégés par la clé d'idempotence |
+| `network_error` | Pas de réponse (réseau, délai) | Réessayer avec la **même** `idempotency_key`, ou vérifier l'opération avant (voir Idempotence) |
 
 ## Tests sans argent réel
 
