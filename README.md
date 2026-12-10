@@ -2,6 +2,8 @@
 
 Official PHP SDK for [Money-Pulse](https://money-pulse.org). Compatible with **PHP 7.4+**, Laravel, Symfony, WordPress / WooCommerce.
 
+> **Serveur uniquement.** Le client utilise votre clé **secrète** (`mp_live_sk_…` en production, `mp_test_sk_…` en test). Ne la mettez jamais dans une page web, dans du JavaScript ni dans une application mobile. La clé publique (`mp_…_pk_…`) sert seulement à la page de paiement et est refusée ici.
+
 ## Installation
 
 ```bash
@@ -16,9 +18,19 @@ require 'vendor/autoload.php';
 
 use MoneyPulse\MoneyPulseClient;
 
-$client = new MoneyPulseClient('mp_live_votre_cle_api');
+$client = new MoneyPulseClient(getenv('MP_SECRET_KEY'));
 
-// Créer un paiement
+// Recommandé : session de paiement hébergée. Le montant reste sur votre serveur,
+// l'adresse ne contient que l'identifiant cs_….
+$session = $client->checkoutSessions->create([
+    'amount'    => 10000,
+    'currency'  => 'XOF',
+    'reference' => 'CMD-4521',
+    'returnUrl' => 'https://votre-site.com/merci', // domaine déclaré dans votre application
+]);
+header('Location: ' . $session['url']);
+
+// Ou paiement direct
 $payment = $client->payments->create([
     'amount'       => 10000,
     'currency'     => 'XOF',
@@ -27,8 +39,11 @@ $payment = $client->payments->create([
     'callback_url' => 'https://votre-site.com/webhook',
 ]);
 
-// Rediriger vers le checkout hosted
-header('Location: ' . $payment['checkout_url']);
+// $payment['transactionId'] : à enregistrer avec votre commande
+// $payment['checkoutUrl']   : page de paiement, si la méthode en utilise une
+if (!empty($payment['checkoutUrl'])) {
+    header('Location: ' . $payment['checkoutUrl']);
+}
 ```
 
 ## Payouts (transferts sortants)
@@ -39,14 +54,23 @@ $payout = $client->payouts->create([
     'currency'  => 'XOF',
     'country'   => 'CI',
     'recipient' => [
-        'type'  => 'mobile_money',
-        'phone' => '+22507000000',
-        'name'  => 'Jean Kouassi',
+        'phone'     => '+22507000000',
+        'firstName' => 'Jean',
+        'lastName'  => 'Kouassi',
     ],
+    'methodCode'  => 'orange_ci',
     'description' => 'Retrait marchand #4521',
 ]);
 
-echo $payout['payout_id'];
+$status = $client->payouts->retrieve($payoutId); // GET /payouts/{id}/status
+
+## Remboursements
+
+```php
+$client->refunds->create(['paymentId' => 'tx_…', 'amount' => 5000, 'reason' => 'Article retourné']);
+```
+
+Les remboursements ne sont **jamais** relancés automatiquement : après une erreur réseau, vérifiez avec `$client->refunds->all()` avant de réessayer.
 ```
 
 ## Idempotence
@@ -54,7 +78,8 @@ echo $payout['payout_id'];
 Chaque appel à `payments->create()` ou `payouts->create()` génère automatiquement
 une clé d'idempotence. En cas d'erreur réseau, renvoyer exactement la même requête
 ne créera pas d'opération en double côté serveur. Pour contrôler vous-même cette
-clé (par exemple pour regrouper plusieurs tentatives d'une même opération logique) :
+clé (par exemple pour regrouper plusieurs tentatives d'une même opération logique),
+passez `idempotency_key` (ou `idempotencyKey`) ; elle est envoyée dans l'en-tête `Idempotency-Key`, jamais dans le corps :
 
 ```php
 $payment = $client->payments->create([
@@ -89,23 +114,25 @@ Le payload reçu a la forme suivante :
 
 ```php
 <?php
-$payload   = file_get_contents('php://input');
-$signature = $_SERVER['HTTP_X_MONEYPULSE_SIGNATURE'] ?? '';
-$secret    = getenv('MP_WEBHOOK_SECRET');
+use MoneyPulse\Webhook;
+use MoneyPulse\MoneyPulseException;
 
-$expected = hash_hmac('sha256', $payload, $secret);
+$payload   = file_get_contents('php://input');           // corps BRUT
+$signature = $_SERVER['HTTP_X_MONEYPULSE_SIGNATURE'] ?? null;
 
-if (!hash_equals($expected, $signature)) {
+try {
+    // Refuse aussi un secret vide (sinon n'importe qui pourrait signer).
+    $event = Webhook::constructEvent($payload, $signature, getenv('MP_WEBHOOK_SECRET'));
+} catch (MoneyPulseException $e) {
     http_response_code(401);
     exit('Signature invalide');
 }
-
-$event = json_decode($payload, true);
+// Ignorez une livraison déjà traitée : $_SERVER['HTTP_X_MONEYPULSE_DELIVERY_ID']
 
 switch ($event['event']) {
     case 'payment.succeeded':
         $transactionId = $event['data']['transactionId'];
-        // → marquer la commande comme payée, retrouvée par $transactionId
+        // → retrouver la commande par $transactionId, vérifier montant ET devise, puis la marquer payée
         break;
     case 'payment.failed':
         // → notifier le client
@@ -142,13 +169,13 @@ class VerifyMoneyPulseSignature
 {
     public function handle($request, Closure $next)
     {
-        $expected = hash_hmac(
-            'sha256',
+        $ok = \MoneyPulse\Webhook::verifySignature(
             $request->getContent(),
-            config('services.moneypulse.webhook_secret')
+            $request->header('X-MoneyPulse-Signature'),
+            (string) config('services.moneypulse.webhook_secret')
         );
 
-        if (!hash_equals($expected, $request->header('X-MoneyPulse-Signature', ''))) {
+        if (!$ok) {
             abort(401, 'Invalid Money-Pulse signature');
         }
         return $next($request);
@@ -173,6 +200,7 @@ class MoneyPulseWebhookController extends Controller
 
         if ($event['event'] === 'payment.succeeded') {
             $transactionId = $event['data']['transactionId'];
+            // Vérifiez aussi que montant et devise correspondent à la commande.
             Order::where('money_pulse_transaction_id', $transactionId)->update([
                 'status'      => 'paid',
                 'paid_amount' => $event['data']['amount'],
@@ -192,7 +220,7 @@ use MoneyPulse\MoneyPulseClient;
 
 public function checkout(Order $order)
 {
-    $client = new MoneyPulseClient(config('services.moneypulse.api_key'));
+    $client = new MoneyPulseClient(config('services.moneypulse.secret_key'));
     $payment = $client->payments->create([
         'amount'       => $order->total,
         'currency'     => 'XOF',
@@ -202,9 +230,9 @@ public function checkout(Order $order)
         'return_url'   => route('orders.success', $order),
     ]);
 
-    $order->update(['money_pulse_transaction_id' => $payment['transaction_id'] ?? $payment['id']]);
+    $order->update(['money_pulse_transaction_id' => $payment['transactionId']]);
 
-    return redirect($payment['checkout_url']);
+    return redirect($payment['checkoutUrl']);
 }
 ```
 
@@ -236,7 +264,7 @@ add_action('plugins_loaded', function () {
         public function init_form_fields() {
             $this->form_fields = [
                 'enabled'        => ['title' => 'Activer', 'type' => 'checkbox', 'default' => 'yes'],
-                'api_key'        => ['title' => 'Clé API', 'type' => 'text'],
+                'api_key'        => ['title' => 'Clé API secrète (mp_live_sk_…)', 'type' => 'password'],
                 'webhook_secret' => ['title' => 'Webhook secret', 'type' => 'password'],
             ];
         }
@@ -256,9 +284,9 @@ add_action('plugins_loaded', function () {
                 'callback_url' => home_url('/?moneypulse_webhook=1'),
                 'return_url'   => $this->get_return_url($order),
             ]);
-            $order->update_meta_data('_moneypulse_payment_id', $payment['transaction_id'] ?? $payment['id']);
+            $order->update_meta_data('_moneypulse_payment_id', $payment['transactionId']);
             $order->save();
-            return ['result' => 'success', 'redirect' => $payment['checkout_url']];
+            return ['result' => 'success', 'redirect' => $payment['checkoutUrl']];
         }
     }
 
@@ -272,10 +300,10 @@ add_action('plugins_loaded', function () {
 add_action('init', function () {
     if (!isset($_GET['moneypulse_webhook'])) return;
     $payload = file_get_contents('php://input');
-    $signature = $_SERVER['HTTP_X_MONEYPULSE_SIGNATURE'] ?? '';
+    $signature = $_SERVER['HTTP_X_MONEYPULSE_SIGNATURE'] ?? null;
     $settings = get_option('woocommerce_moneypulse_settings');
-    $expected = hash_hmac('sha256', $payload, $settings['webhook_secret']);
-    if (!hash_equals($expected, $signature)) {
+    // Webhook::verifySignature refuse un secret vide : sans secret configuré, rien n'est accepté.
+    if (!\MoneyPulse\Webhook::verifySignature($payload, $signature, (string) ($settings['webhook_secret'] ?? ''))) {
         status_header(401); exit('bad signature');
     }
     $event = json_decode($payload, true);
@@ -286,7 +314,9 @@ add_action('init', function () {
             'meta_value' => $transactionId,
             'limit'      => 1,
         ]);
-        if (!empty($orders)) {
+        if (!empty($orders)
+            && (float) $orders[0]->get_total() === (float) $event['data']['amount']
+            && $orders[0]->get_currency() === $event['data']['currency']) {
             $orders[0]->payment_complete($transactionId);
         }
     }
@@ -301,8 +331,8 @@ try {
     $payment = $client->payments->create([...]);
 } catch (\MoneyPulse\MoneyPulseException $e) {
     echo $e->getMessage();      // description lisible
-    echo $e->getErrorCode();    // ex: 'invalid_amount', 'insufficient_balance'
-    echo $e->getHttpCode();     // 400, 401, 422...
+    echo $e->getErrorCode();    // code renvoyé par l'API, ex: 'EMAIL_NOT_VERIFIED'
+    echo $e->getHttpCode();     // 400, 401, 403...
 }
 ```
 
@@ -313,6 +343,24 @@ try {
 | `insufficient_balance` | Solde marchand insuffisant pour payout | Recharger compte |
 | `gateway_unavailable` | Aucune passerelle dispo | Réessayer (failover auto côté MP) |
 | `validation_error` | Champ manquant ou invalide | Vérifier le détail dans `error.fields` |
+| `EMAIL_NOT_VERIFIED` | E-mail du compte propriétaire de la clé non vérifié | Vérifier l'e-mail depuis le tableau de bord |
+| `secret_key_required` | Clé publique donnée au client serveur | Utiliser la clé secrète |
+| `network_error` | Pas de réponse (réseau, délai) | Réessayer ; paiements et virements sont protégés par la clé d'idempotence |
+
+## Tests sans argent réel
+
+Utilisez vos clés de test (`mp_test_sk_…`). Un champ `simulate` placé à la racine de la requête est ignoré par l'API.
+
+## Apparence de la page de paiement
+
+Le SDK ne transporte aucune couleur : la page applique la charte Money-Pulse (bleu et noir) ou la couleur de votre marque, réglée dans le tableau de bord.
+
+## Développement
+
+```bash
+composer install
+composer test   # PHPUnit, faux transport HTTP, aucun appel réseau
+```
 
 ## Liens
 
