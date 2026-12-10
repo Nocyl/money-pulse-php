@@ -15,6 +15,8 @@ Aucune méthode retirée, PHP 7.4 minimum conservé. La 2.1.0 n'a jamais été p
 - `Webhook::verifySignature` refuse un secret vide : les exemples du README calculaient `hash_hmac` avec le secret tel quel ; s'il n'était pas configuré (WooCommerce), n'importe qui pouvait signer un faux « paiement réussi ».
 
 ### Corrigé
+- Un identifiant vide, `.` ou `..` est refusé (`validation_error`) sans appel : curl retirait ces segments et l'appel visait une autre route.
+- Un succès au corps vide lève `invalid_response` au lieu de renvoyer un tableau vide.
 - `'idempotency_key'` (forme documentée dans le README) était envoyée dans le corps et ignorée : une nouvelle clé était générée à chaque fois. Les deux formes `idempotency_key` / `idempotencyKey` sont maintenant lues et envoyées dans l'en-tête.
 - Réponse non JSON (page 502 d'un proxy) : `MoneyPulseException` avec le statut HTTP, au lieu d'un `TypeError` PHP.
 - Code d'erreur de l'API (`errorCode`, ex. `EMAIL_NOT_VERIFIED`) conservé dans `getErrorCode()` (avant : « unknown »).

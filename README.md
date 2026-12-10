@@ -62,7 +62,7 @@ $payout = $client->payouts->create([
     'description' => 'Retrait marchand #4521',
 ]);
 
-$status = $client->payouts->retrieve($payoutId); // GET /payouts/{id}/status
+$status = $client->payouts->retrieve($payout['payoutId']); // GET /payouts/{id}/status
 
 ## Remboursements
 

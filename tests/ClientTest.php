@@ -150,6 +150,28 @@ final class ClientTest extends TestCase
         $this->assertStringNotContainsString('/../', $this->calls[1]['url']);
     }
 
+    public function testIdentifiantPointRefuseSansAppel(): void
+    {
+        $c = $this->client();
+        foreach (['.', '..', ''] as $bad) {
+            try {
+                $c->payouts->retrieve($bad);
+                $this->fail('identifiant accepté : ' . var_export($bad, true));
+            } catch (MoneyPulseException $e) {
+                $this->assertSame('validation_error', $e->getErrorCode());
+            }
+        }
+        $this->assertCount(0, $this->calls);
+    }
+
+    public function testSuccesVideRefuse(): void
+    {
+        $this->replies = [[200, '']];
+        $this->expectException(MoneyPulseException::class);
+        $this->expectExceptionMessage('Invalid JSON');
+        $this->client()->payouts->retrieve('po_1');
+    }
+
     public function testListeAvecParametres(): void
     {
         $this->replies = [[200, '{"success":true,"data":[]}']];

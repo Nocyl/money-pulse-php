@@ -94,6 +94,11 @@ class MoneyPulseClient
     /** Encode un identifiant placé dans une adresse. */
     public static function segment(string $id): string
     {
+        // « . » et « .. » restent tels quels une fois encodés et curl les retire de
+        // l'adresse : l'appel viserait une autre route. Identifiant vide refusé aussi.
+        if ($id === '' || $id === '.' || $id === '..') {
+            throw new MoneyPulseException('Invalid identifier.', 0, 'validation_error');
+        }
         return rawurlencode($id);
     }
 
@@ -143,7 +148,8 @@ class MoneyPulseClient
                 continue;
             }
             $status = (int) $status;
-            $decoded = ($raw === '' || $raw === null) ? [] : json_decode((string) $raw, true);
+            // Corps vide = pas de JSON : un succès vide est refusé plus bas (invalid_response).
+            $decoded = ($raw === '' || $raw === null) ? null : json_decode((string) $raw, true);
             $isJson = is_array($decoded);
 
             if ($status >= 500) {
