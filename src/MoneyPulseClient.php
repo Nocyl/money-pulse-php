@@ -9,7 +9,7 @@ namespace MoneyPulse;
  */
 class MoneyPulseClient
 {
-    const VERSION = '2.2.0';
+    const VERSION = '2.2.1';
 
     private string $secretKey;
     private string $baseUrl;
@@ -55,6 +55,9 @@ class MoneyPulseClient
         $this->baseUrl = rtrim($baseUrl, '/');
         $this->timeout = (int) ($options['timeout'] ?? 30);
         $this->connectTimeout = (int) ($options['connect_timeout'] ?? 10);
+        if ($this->timeout < 1 || $this->connectTimeout < 1) {
+            throw new MoneyPulseException('timeout and connect_timeout must be at least 1 second.', 0, 'invalid_option');
+        }
         $this->maxRetries = max(0, (int) ($options['max_retries'] ?? 2));
         $this->retryDelayMs = max(0, (int) ($options['retry_delay_ms'] ?? 1000));
         $this->transport = $options['transport'] ?? [$this, 'curlTransport'];
@@ -231,7 +234,11 @@ class MoneyPulseClient
         if ($body !== null) {
             $options[CURLOPT_POSTFIELDS] = $body;
         }
-        curl_setopt_array($ch, $options);
+        // Une option refusée (ex. CURLOPT_POSTFIELDS sauté) ne doit jamais partir telle quelle.
+        if (curl_setopt_array($ch, $options) !== true) {
+            curl_close($ch);
+            throw new \RuntimeException('cURL option setup failed');
+        }
         $response = curl_exec($ch);
         $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $errno = curl_errno($ch);

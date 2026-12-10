@@ -172,6 +172,28 @@ final class ClientTest extends TestCase
         $this->client()->payouts->retrieve('po_1');
     }
 
+    public function testDelaisInvalidesRefuses(): void
+    {
+        foreach ([['timeout' => 0], ['timeout' => -1], ['connect_timeout' => 0], ['connect_timeout' => -5]] as $bad) {
+            try {
+                new MoneyPulseClient(self::SK, 'https://api.money-pulse.org', $bad);
+                $this->fail('délai accepté : ' . json_encode($bad));
+            } catch (MoneyPulseException $e) {
+                $this->assertSame('invalid_option', $e->getErrorCode());
+            }
+        }
+    }
+
+    public function testReadmeBlocsDeCodeFermesEtRedirectionArretee(): void
+    {
+        $readme = file_get_contents(__DIR__ . '/../README.md');
+        $this->assertSame(0, substr_count($readme, "```") % 2, 'bloc de code non fermé');
+        $this->assertMatchesRegularExpression('/header\(\'Location: \' \. \$session\[\'url\'\]\);\s*exit;/', $readme);
+        // Le gestionnaire de webhook WooCommerce doit charger le SDK lui-même.
+        $plugin = substr($readme, strpos($readme, 'Plugin Name:'));
+        $this->assertLessThan(strpos($plugin, "add_action('init'"), strpos($plugin, "require_once __DIR__ . '/vendor/autoload.php';"));
+    }
+
     public function testListeAvecParametres(): void
     {
         $this->replies = [[200, '{"success":true,"data":[]}']];
@@ -185,7 +207,7 @@ final class ClientTest extends TestCase
         $this->replies = [[200, '{"success":true,"data":{}}']];
         $this->client()->payments->retrieve('tx_1');
         $this->assertSame('money-pulse-php/' . MoneyPulseClient::VERSION, $this->header($this->calls[0], 'X-SDK'));
-        $this->assertSame('2.2.0', MoneyPulseClient::VERSION);
+        $this->assertSame('2.2.1', MoneyPulseClient::VERSION);
     }
 
     public function testWebhookSignature(): void
